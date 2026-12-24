@@ -5,11 +5,20 @@ dengan perahu, kumpulkan **Kristal Cahaya**, hidupkan **5 menara lentera**,
 lawan **penjaga bayangan**, lalu pulang ke Desa Lentera sebelum malam
 menelan kepulauan.
 
-![Make.fun bounty](https://make.fun/bounty/best-open-world-game-20261224-0000)
+[![make.fun · best-open-world-game-20261224-0000](https://make.fun/badge/best-open-world-game-20261224-0000.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000)
+[![rank](https://make.fun/badge/best-open-world-game-20261224-0000/ysarmyy10/kepulauan-lentera/rank.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000)
+[![reward](https://make.fun/badge/best-open-world-game-20261224-0000/ysarmyy10/kepulauan-lentera/reward.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000)
 
 Entry untuk bounty Make.fun **Best Open World Game**
 (`best-open-world-game-20261224-0000`):
 https://make.fun/bounty/best-open-world-game-20261224-0000
+
+## Tangkapan layar
+
+![Cover — Menara Fajar menyala](screenshots/1-cover.jpg)
+![Quest kristal di Pulau Karang](screenshots/2-quest.jpg)
+![Peta kepulauan dan rute emas](screenshots/3-map.jpg)
+![Kelima menara menyala](screenshots/4-menara-menyala.jpg)
 
 ## Cara main
 
