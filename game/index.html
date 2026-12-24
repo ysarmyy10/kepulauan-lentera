@@ -1,0 +1,1283 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kepulauan Lentera — Penjaga Cahaya Terakhir</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #0b2239; overflow: hidden; height: 100%; }
+  #wrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+          background: radial-gradient(1200px 700px at 50% 30%, #17456e 0%, #0b2239 70%); }
+  canvas { display: block; box-shadow: 0 18px 60px rgba(0,0,0,.55); border-radius: 10px; background: #1b5f7a; }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="cv" width="1280" height="720"></canvas></div>
+<script>
+"use strict";
+/* ============================================================
+   KEPULAUAN LENTERA — Penjaga Cahaya Terakhir
+   Open world 2D: jelajahi 6 pulau jalan kaki + perahu,
+   kumpulkan kristal cahaya, hidupkan 5 menara lentera,
+   lawan penjaga bayangan, kembali ke Desa Lentera.
+   Semua digambar prosedural di canvas, suara WebAudio,
+   tanpa aset eksternal dan tanpa jaringan.
+   ============================================================ */
+const cv = document.getElementById("cv");
+const ctx = cv.getContext("2d");
+const VW = 1280, VH = 720;
+const WORLD_W = 3600, WORLD_H = 2600;
+const TAU = Math.PI * 2;
+
+function fitCanvas() {
+  const s = Math.min(window.innerWidth / VW, window.innerHeight / VH);
+  cv.style.width = Math.floor(VW * s) + "px";
+  cv.style.height = Math.floor(VH * s) + "px";
+}
+window.addEventListener("resize", fitCanvas);
+fitCanvas();
+
+/* ---------- util ---------- */
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const dist = (ax, ay, bx, by) => Math.hypot(bx - ax, by - ay);
+const lerp = (a, b, t) => a + (b - a) * t;
+function mulberry(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function text(str, x, y, size, color, align, bold) {
+  ctx.font = (bold ? "700 " : "") + size + "px 'Segoe UI', system-ui, sans-serif";
+  ctx.textAlign = align || "left";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = color;
+  ctx.fillText(str, x, y);
+}
+function shadowText(str, x, y, size, color, align, bold) {
+  ctx.font = (bold ? "700 " : "") + size + "px 'Segoe UI', system-ui, sans-serif";
+  ctx.textAlign = align || "left";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "rgba(4,18,32,.75)";
+  ctx.fillText(str, x + 2, y + 2);
+  ctx.fillStyle = color;
+  ctx.fillText(str, x, y);
+}
+
+/* ---------- dunia ---------- */
+// Enam pulau: desa awal + lima pulau menara.
+const ISLANDS = [
+  { name: "Desa Lentera",  x: 540,  y: 1920, rx: 440, ry: 310, hue: 96,  dockA: 0.15 },
+  { name: "Pulau Fajar",   x: 1020, y: 620,  rx: 400, ry: 285, hue: 82,  dockA: 1.35 },
+  { name: "Pulau Karang",  x: 2020, y: 500,  rx: 450, ry: 300, hue: 70,  dockA: 1.9 },
+  { name: "Pulau Kabut",   x: 3030, y: 760,  rx: 430, ry: 330, hue: 130, dockA: 2.5 },
+  { name: "Pulau Senja",   x: 2620, y: 1830, rx: 470, ry: 340, hue: 56,  dockA: 3.4 },
+  { name: "Pulau Bintang", x: 1520, y: 1620, rx: 410, ry: 300, hue: 150, dockA: 5.6 }
+];
+function islandNorm(isl, x, y) {
+  const dx = (x - isl.x) / isl.rx, dy = (y - isl.y) / isl.ry;
+  return dx * dx + dy * dy;
+}
+function landAt(x, y, margin) {
+  const m = margin || 0;
+  for (const isl of ISLANDS) {
+    const dx = (x - isl.x) / (isl.rx - m), dy = (y - isl.y) / (isl.ry - m);
+    if (dx * dx + dy * dy < 1) return isl;
+  }
+  return null;
+}
+function dockPoints(isl) {
+  const a = isl.dockA;
+  const ex = isl.x + Math.cos(a) * isl.rx, ey = isl.y + Math.sin(a) * isl.ry;
+  const land = { x: isl.x + Math.cos(a) * isl.rx * 0.86, y: isl.y + Math.sin(a) * isl.ry * 0.86 };
+  const water = { x: ex + Math.cos(a) * 95, y: ey + Math.sin(a) * 95 };
+  return { land, water, edge: { x: ex, y: ey }, angle: a };
+}
+for (const isl of ISLANDS) isl.dock = dockPoints(isl);
+
+// Menara + kristal di tiap pulau menara (indeks pulau 1..5).
+const TOWERS = [];
+for (let i = 1; i < ISLANDS.length; i++) {
+  const isl = ISLANDS[i];
+  TOWERS.push({
+    island: i, name: "Menara " + isl.name.replace("Pulau ", ""),
+    x: isl.x + (i % 2 ? 90 : -80), y: isl.y - 60, lit: false, beam: i * 1.3
+  });
+}
+const CRYSTALS = [];
+for (let i = 1; i < ISLANDS.length; i++) {
+  const isl = ISLANDS[i];
+  CRYSTALS.push({
+    island: i, taken: false,
+    x: isl.x + (i % 2 ? -210 : 215), y: isl.y + (i % 3 - 1) * 110 + 60
+  });
+}
+const ELDER = { x: 620, y: 1810, name: "Nenek Sari" };
+const SHRINE = { x: 430, y: 1990 };
+const NPCS = [
+  { x: 470, y: 1830, name: "Bima si Nelayan", c: "#e07840",
+    line: "Perahu di dermaga timur, Penjaga. Tekan F untuk berlayar!" },
+  { x: 700, y: 1980, name: "Rani Penenun", c: "#c0507a",
+    line: "Kristal cahaya berkilau di tiap pulau. Bawa ke menaranya." },
+  { x: 1520, y: 1500, name: "Pak Tua Bintang", c: "#7a9e43",
+    line: "Bayangan takut pada ayunan lentera. Klik atau Spasi!" }
+];
+
+// Dekorasi deterministik: pohon, batu, bunga, rumah.
+const TREES = [], ROCKS = [], FLOWERS = [], HOUSES = [];
+{
+  const rnd = mulberry(20261224);
+  for (const isl of ISLANDS) {
+    for (let k = 0; k < (isl === ISLANDS[0] ? 22 : 46); k++) {
+      const a = rnd() * TAU, r = Math.sqrt(rnd()) * 0.82;
+      const x = isl.x + Math.cos(a) * isl.rx * r, y = isl.y + Math.sin(a) * isl.ry * r;
+      if (dist(x, y, isl.x, isl.y) < 120 && isl !== ISLANDS[0]) continue;
+      TREES.push({ x, y, s: 0.75 + rnd() * 0.7, pine: rnd() < 0.35, ph: rnd() * TAU });
+    }
+    for (let k = 0; k < 12; k++) {
+      const a = rnd() * TAU, r = 0.55 + rnd() * 0.42;
+      ROCKS.push({ x: isl.x + Math.cos(a) * isl.rx * r, y: isl.y + Math.sin(a) * isl.ry * r, s: 0.6 + rnd() });
+    }
+    for (let k = 0; k < 40; k++) {
+      const a = rnd() * TAU, r = Math.sqrt(rnd()) * 0.85;
+      FLOWERS.push({ x: isl.x + Math.cos(a) * isl.rx * r, y: isl.y + Math.sin(a) * isl.ry * r,
+                     c: ["#ffd166", "#ef6f9c", "#f4f1de", "#c39bd3"][k % 4] });
+    }
+  }
+  const village = [[380, 1820], [520, 1760], [680, 1900], [430, 2050], [640, 2060], [760, 1800]];
+  for (const [x, y] of village) HOUSES.push({ x, y, w: 86, h: 62, roof: "#b5533c" });
+  HOUSES.push({ x: 1080, y: 760, w: 70, h: 52, roof: "#7a5c3e" });
+  HOUSES.push({ x: 2680, y: 1960, w: 70, h: 52, roof: "#8c4a5a" });
+  HOUSES.push({ x: 1460, y: 1760, w: 70, h: 52, roof: "#4a6b8c" });
+}
+const FRUITS = [];
+{
+  const rnd = mulberry(777);
+  for (let i = 0; i < 26; i++) {
+    const isl = ISLANDS[i % ISLANDS.length];
+    const a = rnd() * TAU, r = Math.sqrt(rnd()) * 0.7;
+    FRUITS.push({ x: isl.x + Math.cos(a) * isl.rx * r, y: isl.y + Math.sin(a) * isl.ry * r, taken: false });
+  }
+}
+
+/* ---------- suara (WebAudio, semua digenerate) ---------- */
+let AC = null, muted = false, audioUnlocked = false;
+function audio() {
+  if (!audioUnlocked) return null;
+  if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { AC = null; } }
+  if (AC && AC.state === "suspended") AC.resume();
+  return AC;
+}
+function tone(freq, dur, type, vol, slideTo, delay) {
+  if (muted) return;
+  const ac = audio(); if (!ac) return;
+  const t0 = ac.currentTime + (delay || 0);
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = type || "sine"; o.frequency.setValueAtTime(freq, t0);
+  if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
+  g.gain.setValueAtTime(vol || 0.12, t0);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(g).connect(ac.destination);
+  o.start(t0); o.stop(t0 + dur + 0.02);
+}
+const sfx = {
+  swing() { tone(620, 0.12, "triangle", 0.05, 240); },
+  hit() { tone(180, 0.15, "square", 0.07, 90); },
+  hurt() { tone(300, 0.25, "sawtooth", 0.08, 140); },
+  crystal() { tone(880, 0.35, "sine", 0.12); tone(1318, 0.45, "sine", 0.1, null, 0.09); tone(1760, 0.5, "sine", 0.07, null, 0.18); },
+  tower() { [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.7, "triangle", 0.13, null, i * 0.13)); },
+  boat() { tone(392, 0.3, "triangle", 0.09, 523); },
+  talk() { tone(740, 0.09, "sine", 0.06); tone(988, 0.12, "sine", 0.06, null, 0.08); },
+  fruit() { tone(659, 0.18, "sine", 0.1, 988); },
+  win() { [523, 659, 784, 1046, 1318, 1568].forEach((f, i) => tone(f, 0.9, "triangle", 0.13, null, i * 0.16)); },
+  lose() { [440, 349, 293, 220].forEach((f, i) => tone(f, 0.6, "triangle", 0.11, null, i * 0.2)); }
+};
+
+/* ---------- keadaan permainan ---------- */
+const G = {
+  mode: "title",           // title | play | pause | help | map | win | lose
+  t: 0, dayT: 0.32,        // siklus siang 0..1
+  stage: 0,                // 0 bicara elder, 1..5 menara, 6 kembali, 7 selesai
+  crystalsHeld: 0, lit: 0, score: 0, kills: 0, startAt: 0, elapsed: 0,
+  msg: "", msgT: 0, dialog: "", dialogT: 0,
+  checkpoint: { x: 540, y: 1980 },
+  shake: 0, flash: 0
+};
+const P = {
+  x: 540, y: 1980, vx: 0, vy: 0, r: 16, face: 1, walk: 0,
+  hp: 100, maxHp: 100, stam: 100, mode: "foot", // foot | boat
+  swingT: 0, hurtT: 0, speed: 235
+};
+const BOAT = { x: ISLANDS[0].dock.water.x, y: ISLANDS[0].dock.water.y, angle: 0, wake: [] };
+let ENEMIES = [];
+function spawnEnemies() {
+  ENEMIES = [];
+  const rnd = mulberry(4242);
+  for (let i = 1; i < ISLANDS.length; i++) {
+    const isl = ISLANDS[i];
+    for (let k = 0; k < 3; k++) {
+      const a = rnd() * TAU, r = 0.35 + rnd() * 0.4;
+      ENEMIES.push({
+        x: isl.x + Math.cos(a) * isl.rx * r, y: isl.y + Math.sin(a) * isl.ry * r,
+        hx: 0, hy: 0, hp: 3, ph: rnd() * TAU, hitT: 0, dead: false, island: i
+      });
+    }
+  }
+  for (const e of ENEMIES) { e.hx = e.x; e.hy = e.y; }
+}
+spawnEnemies();
+const PARTICLES = [];
+function burst(x, y, n, color, spd, life, size) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * TAU, v = (0.3 + Math.random() * 0.7) * (spd || 120);
+    PARTICLES.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 30,
+                     life: (life || 0.8) * (0.5 + Math.random() * 0.8), t: 0,
+                     color, size: (size || 4) * (0.6 + Math.random() * 0.9) });
+  }
+}
+function say(msg, secs) { G.msg = msg; G.msgT = secs || 4; }
+function dialog(line, secs) { G.dialog = line; G.dialogT = secs || 5; }
+
+/* ---------- quest ---------- */
+function objective() {
+  if (G.stage === 0) return { x: ELDER.x, y: ELDER.y, label: "Bicara dengan Nenek Sari di Desa Lentera (E)" };
+  if (G.stage >= 1 && G.stage <= 5) {
+    const isl = ISLANDS[G.stage], tw = TOWERS[G.stage - 1], cr = CRYSTALS[G.stage - 1];
+    if (!cr.taken && G.crystalsHeld === 0)
+      return { x: cr.x, y: cr.y, label: "Ambil Kristal Cahaya di " + isl.name };
+    return { x: tw.x, y: tw.y, label: "Hidupkan " + tw.name + " (E, perlu 1 kristal)" };
+  }
+  if (G.stage === 6) return { x: ELDER.x, y: ELDER.y, label: "Kembali ke Nenek Sari — semua menara menyala!" };
+  return { x: ELDER.x, y: ELDER.y, label: "Kepulauan terang kembali. Terima kasih, Penjaga!" };
+}
+function advanceStage() {
+  while (G.stage >= 1 && G.stage <= 5 && TOWERS[G.stage - 1].lit) G.stage++;
+  if (G.lit >= 5 && G.stage < 6) G.stage = 6;
+}
+
+/* ---------- input ---------- */
+const keys = {};
+let mouse = { x: VW / 2, y: VH / 2, down: false };
+window.addEventListener("keydown", (e) => {
+  const k = e.key.toLowerCase();
+  keys[k] = true; audioUnlocked = true;
+  if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(k)) e.preventDefault();
+  audio();
+  if (G.mode === "title" && (k === "enter" || k === " ")) startGame();
+  else if ((G.mode === "win" || G.mode === "lose") && k === "r") resetGame();
+  else if (k === "p" || k === "escape") {
+    if (G.mode === "play") G.mode = "pause";
+    else if (G.mode === "pause" || G.mode === "help" || G.mode === "map") G.mode = "play";
+  }
+  else if (k === "h") { if (G.mode === "play") G.mode = "help"; else if (G.mode === "help") G.mode = "play"; }
+  else if (k === "tab" || k === "m") {
+    e.preventDefault();
+    if (G.mode === "play") G.mode = "map";
+    else if (G.mode === "map") G.mode = "play";
+  }
+  else if (k === "n") { muted = !muted; say(muted ? "Suara dimatikan." : "Suara dinyalakan.", 2); }
+  if (G.mode === "play") {
+    if (k === "e") interact();
+    if (k === "f") toggleBoat();
+    if (k === " ") swing();
+    if (k === "r") respawn(false);
+  }
+});
+window.addEventListener("keyup", (e) => { keys[e.key.toLowerCase()] = false; });
+cv.addEventListener("mousemove", (e) => {
+  const r = cv.getBoundingClientRect();
+  mouse.x = (e.clientX - r.left) / r.width * VW;
+  mouse.y = (e.clientY - r.top) / r.height * VH;
+});
+cv.addEventListener("mousedown", () => {
+  audioUnlocked = true; audio();
+  if (G.mode === "title") startGame();
+  else if (G.mode === "play") swing();
+});
+function startGame() {
+  G.mode = "play"; G.startAt = performance.now();
+  say("Selamat datang di Kepulauan Lentera, Penjaga Cahaya!", 5);
+}
+function resetGame() {
+  G.stage = 0; G.crystalsHeld = 0; G.lit = 0; G.score = 0; G.kills = 0; G.elapsed = 0;
+  G.checkpoint = { x: 540, y: 1980 };
+  for (const t of TOWERS) t.lit = false;
+  for (const c of CRYSTALS) c.taken = false;
+  for (const f of FRUITS) f.taken = false;
+  spawnEnemies();
+  P.x = 540; P.y = 1980; P.hp = P.maxHp; P.stam = 100; P.mode = "foot";
+  BOAT.x = ISLANDS[0].dock.water.x; BOAT.y = ISLANDS[0].dock.water.y;
+  G.mode = "play"; G.startAt = performance.now();
+  say("Petualangan dimulai lagi. Bicaralah dengan Nenek Sari.", 5);
+}
+function respawn(manual) {
+  P.x = G.checkpoint.x; P.y = G.checkpoint.y; P.mode = "foot";
+  P.hp = Math.max(P.hp, 60); P.hurtT = 1;
+  if (!manual) say("Kamu terbangun di titik aman terakhir.", 4);
+}
+
+/* ---------- aksi ---------- */
+function swing() {
+  if (P.swingT > 0 || P.mode !== "foot") return;
+  P.swingT = 0.32; sfx.swing();
+  for (const e of ENEMIES) {
+    if (e.dead) continue;
+    if (dist(P.x, P.y, e.x, e.y) < 92) {
+      e.hp--; e.hitT = 0.25; sfx.hit();
+      const a = Math.atan2(e.y - P.y, e.x - P.x);
+      e.x += Math.cos(a) * 46; e.y += Math.sin(a) * 46;
+      burst(e.x, e.y, 10, "#b388ff", 150, 0.6, 4);
+      if (e.hp <= 0) {
+        e.dead = true; G.kills++; G.score += 50;
+        burst(e.x, e.y, 34, "#8e6cc8", 220, 1.1, 5);
+        burst(e.x, e.y, 16, "#ffd166", 160, 0.9, 4);
+        say("Penjaga bayangan buyar! +50", 2.5);
+      }
+    }
+  }
+}
+function toggleBoat() {
+  if (P.mode === "foot") {
+    if (dist(P.x, P.y, BOAT.x, BOAT.y) < 130) {
+      P.mode = "boat"; P.x = BOAT.x; P.y = BOAT.y; sfx.boat();
+      say("Berlayar! WASD untuk mengemudi, F di dermaga untuk turun.", 4);
+    } else say("Perahu ada di dermaga — dekati dulu, lalu tekan F.", 3);
+  } else {
+    let best = null, bd = 1e9;
+    for (const isl of ISLANDS) {
+      const d = dist(P.x, P.y, isl.dock.water.x, isl.dock.water.y);
+      if (d < bd) { bd = d; best = isl; }
+    }
+    if (best && bd < 190) {
+      P.mode = "foot"; P.x = best.dock.land.x; P.y = best.dock.land.y;
+      BOAT.x = best.dock.water.x; BOAT.y = best.dock.water.y;
+      sfx.boat(); say("Mendarat di " + best.name + ".", 3);
+    } else say("Dekati dermaga pulau mana pun untuk turun (penanda jangkar).", 3);
+  }
+}
+function interact() {
+  if (P.mode !== "foot") return;
+  if (dist(P.x, P.y, ELDER.x, ELDER.y) < 95) {
+    sfx.talk();
+    if (G.stage === 0) {
+      G.stage = 1; G.score += 25;
+      dialog("Nenek Sari: \"Badai semalam memadamkan lima menara. Ambil kristal di tiap pulau, hidupkan menaranya, lalu pulanglah. Perahumu menunggu di dermaga timur.\"", 8);
+    } else if (G.stage === 6) {
+      G.stage = 7; G.mode = "win"; sfx.win();
+      G.score += Math.max(0, 600 - Math.floor(G.elapsed));
+    } else {
+      dialog("Nenek Sari: \"" + G.lit + " dari 5 menara menyala. Ikuti garis rute emas, Penjaga.\"", 5);
+    }
+    return;
+  }
+  for (const npc of NPCS) {
+    if (dist(P.x, P.y, npc.x, npc.y) < 85) { sfx.talk(); dialog(npc.name + ": \"" + npc.line + "\"", 5); return; }
+  }
+  for (const tw of TOWERS) {
+    if (dist(P.x, P.y, tw.x, tw.y) < 110) {
+      if (tw.lit) { say(tw.name + " sudah menyala terang.", 3); return; }
+      if (G.crystalsHeld <= 0) { say("Menara ini butuh 1 Kristal Cahaya. Cari kilau biru di pulau ini.", 4); return; }
+      G.crystalsHeld--; tw.lit = true; G.lit++; G.score += 200; G.flash = 0.7; G.shake = 6;
+      G.checkpoint = { x: tw.x + 60, y: tw.y + 90 };
+      sfx.tower();
+      burst(tw.x, tw.y - 120, 70, "#ffd166", 300, 1.6, 5);
+      burst(tw.x, tw.y - 120, 40, "#fff3c4", 200, 1.3, 4);
+      advanceStage();
+      say(tw.name + " menyala! (" + G.lit + "/5) +200 — titik aman tersimpan.", 5);
+      return;
+    }
+  }
+  if (dist(P.x, P.y, SHRINE.x, SHRINE.y) < 90) {
+    P.hp = P.maxHp; G.checkpoint = { x: SHRINE.x + 40, y: SHRINE.y + 40 };
+    sfx.crystal(); burst(SHRINE.x, SHRINE.y - 30, 30, "#7be0a3", 140, 1, 4);
+    say("Tugu desa memulihkan tenagamu. HP penuh.", 3.5);
+  }
+}
+
+/* ---------- update ---------- */
+function update(dt) {
+  G.t += dt;
+  if (G.msgT > 0) G.msgT -= dt;
+  if (G.dialogT > 0) G.dialogT -= dt;
+  if (G.flash > 0) G.flash -= dt;
+  if (G.shake > 0) G.shake = Math.max(0, G.shake - dt * 14);
+  for (const tw of TOWERS) tw.beam += dt * 0.55;
+  for (let i = PARTICLES.length - 1; i >= 0; i--) {
+    const p = PARTICLES[i]; p.t += dt;
+    p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 60 * dt; p.vx *= 0.98;
+    if (p.t > p.life) PARTICLES.splice(i, 1);
+  }
+  if (G.mode !== "play") return;
+  G.elapsed += dt;
+  G.dayT = (G.dayT + dt / 240) % 1; // siklus penuh 4 menit
+
+  let mx = 0, my = 0;
+  if (keys["a"] || keys["arrowleft"]) mx -= 1;
+  if (keys["d"] || keys["arrowright"]) mx += 1;
+  if (keys["w"] || keys["arrowup"]) my -= 1;
+  if (keys["s"] || keys["arrowdown"]) my += 1;
+  const moving = mx !== 0 || my !== 0;
+  if (moving) { const l = Math.hypot(mx, my); mx /= l; my /= l; if (mx) P.face = mx > 0 ? 1 : -1; }
+  const sprint = keys["shift"] && P.stam > 1 && moving;
+  if (sprint) P.stam = Math.max(0, P.stam - dt * 26);
+  else P.stam = Math.min(100, P.stam + dt * 15);
+  const spd = P.mode === "boat" ? 330 : P.speed * (sprint ? 1.55 : 1);
+  const nx = clamp(P.x + mx * spd * dt, 40, WORLD_W - 40);
+  const ny = clamp(P.y + my * spd * dt, 40, WORLD_H - 40);
+  if (P.mode === "foot") {
+    if (landAt(nx, P.y, 6)) P.x = nx;
+    if (landAt(P.x, ny, 6)) P.y = ny;
+    if (moving) P.walk += dt * (sprint ? 13 : 9);
+  } else {
+    // perahu hanya di air; boleh merapat dekat dermaga
+    const nearDock = ISLANDS.some(isl => dist(nx, ny, isl.dock.water.x, isl.dock.water.y) < 150);
+    if (!landAt(nx, P.y, -6) || nearDock) P.x = nx;
+    if (!landAt(P.x, ny, -6) || nearDock) P.y = ny;
+    BOAT.x = P.x; BOAT.y = P.y;
+    if (moving) {
+      BOAT.angle = Math.atan2(my, mx);
+      if (Math.random() < 0.6) BOAT.wake.push({ x: P.x - mx * 34, y: P.y - my * 34, t: 0 });
+    }
+  }
+  for (let i = BOAT.wake.length - 1; i >= 0; i--) {
+    BOAT.wake[i].t += dt;
+    if (BOAT.wake[i].t > 1.6) BOAT.wake.splice(i, 1);
+  }
+  if (P.swingT > 0) P.swingT -= dt;
+  if (P.hurtT > 0) P.hurtT -= dt;
+
+  // kristal
+  for (const cr of CRYSTALS) {
+    if (!cr.taken && P.mode === "foot" && dist(P.x, P.y, cr.x, cr.y) < 46) {
+      cr.taken = true; G.crystalsHeld++; G.score += 75; sfx.crystal();
+      burst(cr.x, cr.y, 36, "#7fd8ff", 200, 1.1, 4);
+      say("Kristal Cahaya didapat! Bawa ke menara pulau ini, tekan E. +75", 4.5);
+    }
+  }
+  for (const f of FRUITS) {
+    if (!f.taken && P.mode === "foot" && dist(P.x, P.y, f.x, f.y) < 38) {
+      f.taken = true; P.hp = Math.min(P.maxHp, P.hp + 22); P.stam = 100; sfx.fruit();
+      burst(f.x, f.y, 14, "#ffb3c1", 120, 0.7, 4);
+      say("Buah lentera: +22 HP, stamina penuh.", 2.5);
+    }
+  }
+  // musuh
+  for (const e of ENEMIES) {
+    if (e.dead) continue;
+    if (e.hitT > 0) e.hitT -= dt;
+    const d = dist(P.x, P.y, e.x, e.y);
+    let tx, ty, es = 62;
+    if (P.mode === "foot" && d < 330) { tx = P.x; ty = P.y; es = 128; }
+    else { tx = e.hx + Math.cos(G.t * 0.5 + e.ph) * 90; ty = e.hy + Math.sin(G.t * 0.4 + e.ph) * 70; }
+    const a = Math.atan2(ty - e.y, tx - e.x);
+    const ex = e.x + Math.cos(a) * es * dt, ey = e.y + Math.sin(a) * es * dt;
+    if (landAt(ex, ey, 10)) { e.x = ex; e.y = ey; }
+    if (P.mode === "foot" && d < 44 && P.hurtT <= 0) {
+      P.hp -= 13; P.hurtT = 0.9; G.shake = 7; sfx.hurt();
+      burst(P.x, P.y, 16, "#ef6f6f", 170, 0.7, 4);
+      say("Penjaga bayangan menyentuhmu! Ayunkan lentera (klik/Spasi).", 3);
+      if (P.hp <= 0) { G.mode = "lose"; sfx.lose(); }
+    }
+  }
+}
+/* ---------- kamera ---------- */
+let camX = 0, camY = 0;
+function camera() {
+  camX = clamp(P.x - VW / 2, 0, WORLD_W - VW);
+  camY = clamp(P.y - VH / 2, 0, WORLD_H - VH);
+  if (G.shake > 0) {
+    camX += (Math.random() - 0.5) * G.shake;
+    camY += (Math.random() - 0.5) * G.shake;
+  }
+}
+const SX = (x) => x - camX, SY = (y) => y - camY;
+const onScreen = (x, y, m) => x > camX - (m || 120) && x < camX + VW + (m || 120) &&
+                              y > camY - (m || 120) && y < camY + VH + (m || 120);
+
+/* ---------- gambar dunia ---------- */
+function drawWater() {
+  const g = ctx.createLinearGradient(0, 0, 0, VH);
+  const dusk = Math.abs(G.dayT - 0.5) * 2; // 0 tengah hari-ish, 1 malam
+  g.addColorStop(0, dusk > 0.75 ? "#123a5e" : "#1d6f8e");
+  g.addColorStop(0.55, dusk > 0.75 ? "#0e2c4a" : "#1a6284");
+  g.addColorStop(1, dusk > 0.75 ? "#0a2138" : "#155373");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, VW, VH);
+  // ombak kecil deterministik mengikuti dunia
+  ctx.strokeStyle = "rgba(255,255,255,.16)";
+  ctx.lineWidth = 2;
+  const step = 150;
+  const ox = Math.floor(camX / step) * step, oy = Math.floor(camY / step) * step;
+  for (let x = ox; x < camX + VW + step; x += step) {
+    for (let y = oy; y < camY + VH + step; y += step) {
+      const h = Math.sin(x * 0.021 + y * 0.017) * 40;
+      const wx = SX(x + h), wy = SY(y + Math.cos(G.t * 0.8 + x * 0.01) * 5);
+      if (landAt(x + h, y, -14)) continue;
+      ctx.beginPath();
+      ctx.arc(wx, wy, 22, Math.PI * 1.08, Math.PI * 1.62);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(wx + 34, wy + 12, 15, Math.PI * 1.08, Math.PI * 1.62);
+      ctx.stroke();
+    }
+  }
+  // kilau matahari/bulan di air
+  ctx.fillStyle = "rgba(255,214,130,.10)";
+  for (let i = 0; i < 26; i++) {
+    const x = ((i * 397 + Math.floor(G.t * 14)) % (VW + 80)) - 40;
+    const y = (i * 173) % VH;
+    if (landAt(camX + x, camY + y, -10)) continue;
+    ctx.beginPath(); ctx.ellipse(x, y, 26 + (i % 5) * 9, 3.2, 0, 0, TAU); ctx.fill();
+  }
+}
+function ellipsePath(x, y, rx, ry) {
+  ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, TAU);
+}
+function drawIsland(isl) {
+  if (!onScreen(isl.x, isl.y, isl.rx + 80)) return;
+  const x = SX(isl.x), y = SY(isl.y);
+  // bayangan + air dangkal
+  ellipsePath(x, y + 16, isl.rx + 34, isl.ry + 30);
+  ctx.fillStyle = "rgba(120,220,230,.20)"; ctx.fill();
+  ellipsePath(x, y + 8, isl.rx + 16, isl.ry + 14);
+  ctx.fillStyle = "rgba(170,235,235,.28)"; ctx.fill();
+  // pasir
+  const sg = ctx.createRadialGradient(x - isl.rx * 0.3, y - isl.ry * 0.35, 60, x, y, isl.rx);
+  sg.addColorStop(0, "#f6e3ae"); sg.addColorStop(0.8, "#ecd28f"); sg.addColorStop(1, "#ddba72");
+  ellipsePath(x, y, isl.rx, isl.ry); ctx.fillStyle = sg; ctx.fill();
+  // rumput
+  const gg = ctx.createRadialGradient(x - isl.rx * 0.25, y - isl.ry * 0.3, 50, x, y, isl.rx * 0.92);
+  gg.addColorStop(0, "hsl(" + isl.hue + ",46%,52%)");
+  gg.addColorStop(0.75, "hsl(" + isl.hue + ",44%,42%)");
+  gg.addColorStop(1, "hsl(" + isl.hue + ",42%,36%)");
+  ellipsePath(x, y, isl.rx * 0.9, isl.ry * 0.88); ctx.fillStyle = gg; ctx.fill();
+  // petak rumput terang
+  ctx.fillStyle = "rgba(255,255,255,.07)";
+  const rnd = mulberry(isl.x + isl.y);
+  for (let i = 0; i < 16; i++) {
+    const a = rnd() * TAU, r = Math.sqrt(rnd()) * 0.75;
+    ellipsePath(x + Math.cos(a) * isl.rx * r, y + Math.sin(a) * isl.ry * r, 46 + rnd() * 70, 22 + rnd() * 30);
+    ctx.fill();
+  }
+  // jalan dari dermaga ke tengah
+  ctx.strokeStyle = "rgba(214,178,110,.85)";
+  ctx.lineWidth = 26; ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(SX(isl.dock.land.x), SY(isl.dock.land.y));
+  ctx.quadraticCurveTo(SX((isl.dock.land.x + isl.x) / 2), SY((isl.dock.land.y + isl.y) / 2 - 30), x, y);
+  ctx.stroke();
+  ctx.strokeStyle = "rgba(190,150,84,.7)"; ctx.lineWidth = 3; ctx.setLineDash([4, 14]);
+  ctx.beginPath();
+  ctx.moveTo(SX(isl.dock.land.x), SY(isl.dock.land.y));
+  ctx.quadraticCurveTo(SX((isl.dock.land.x + isl.x) / 2), SY((isl.dock.land.y + isl.y) / 2 - 30), x, y);
+  ctx.stroke(); ctx.setLineDash([]);
+  // label landmark
+  shadowText(isl.name, x, y - isl.ry * 0.88 - 16, 21, "#ffffff", "center", true);
+}
+function drawDock(isl) {
+  const d = isl.dock;
+  if (!onScreen(d.edge.x, d.edge.y, 220)) return;
+  ctx.strokeStyle = "#8a6844"; ctx.lineWidth = 20; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(SX(d.land.x), SY(d.land.y)); ctx.lineTo(SX(d.water.x), SY(d.water.y)); ctx.stroke();
+  ctx.strokeStyle = "#a37c50"; ctx.lineWidth = 3;
+  for (let i = 0; i <= 5; i++) {
+    const t = i / 5, x = lerp(d.land.x, d.water.x, t), y = lerp(d.land.y, d.water.y, t);
+    const px = Math.cos(d.angle + Math.PI / 2) * 13, py = Math.sin(d.angle + Math.PI / 2) * 13;
+    ctx.beginPath(); ctx.moveTo(SX(x - px), SY(y - py)); ctx.lineTo(SX(x + px), SY(y + py)); ctx.stroke();
+  }
+  // tiang + lentera dermaga + jangkar penanda
+  const lx = SX(d.water.x), ly = SY(d.water.y);
+  ctx.fillStyle = "#6e5233"; ctx.fillRect(lx - 3, ly - 44, 6, 46);
+  const glow = ctx.createRadialGradient(lx, ly - 50, 2, lx, ly - 50, 42);
+  glow.addColorStop(0, "rgba(255,209,102,.9)"); glow.addColorStop(1, "rgba(255,209,102,0)");
+  ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(lx, ly - 50, 42, 0, TAU); ctx.fill();
+  ctx.fillStyle = "#ffd166"; ctx.beginPath(); ctx.arc(lx, ly - 50, 7, 0, TAU); ctx.fill();
+  shadowText("⚓", lx, ly - 78, 24, "#ffffff", "center", true);
+}
+function drawTree(t) {
+  if (!onScreen(t.x, t.y, 90)) return;
+  const x = SX(t.x), y = SY(t.y), s = t.s;
+  const sway = Math.sin(G.t * 1.1 + t.ph) * 2.2;
+  ctx.fillStyle = "rgba(0,0,0,.20)";
+  ctx.beginPath(); ctx.ellipse(x + 8 * s, y + 4, 24 * s, 8 * s, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = "#7a5230";
+  ctx.fillRect(x - 4 * s, y - 30 * s, 8 * s, 32 * s);
+  if (t.pine) {
+    ctx.fillStyle = "#2e6b46";
+    for (let i = 0; i < 3; i++) {
+      const w = (34 - i * 8) * s, top = y - (46 + i * 26) * s;
+      ctx.beginPath();
+      ctx.moveTo(x + sway * (i + 1) * 0.4, top);
+      ctx.lineTo(x - w, top + 40 * s); ctx.lineTo(x + w, top + 40 * s);
+      ctx.closePath(); ctx.fill();
+    }
+  } else {
+    const blobs = [[0, -58, 30], [-24, -40, 22], [24, -40, 22], [0, -34, 24]];
+    for (const [bx, by, br] of blobs) {
+      const g = ctx.createRadialGradient(x + (bx - 8) * s + sway, y + (by - 8) * s, 4, x + bx * s + sway, y + by * s, br * s);
+      g.addColorStop(0, "#5da85e"); g.addColorStop(1, "#2f7a3d");
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(x + bx * s + sway, y + by * s, br * s, 0, TAU); ctx.fill();
+    }
+    ctx.fillStyle = "#ffd166";
+    for (let i = 0; i < 4; i++) {
+      const a = t.ph + i * 1.7;
+      ctx.beginPath(); ctx.arc(x + Math.cos(a) * 20 * s + sway, y - 48 * s + Math.sin(a) * 16 * s, 3.2 * s, 0, TAU); ctx.fill();
+    }
+  }
+}
+function drawHouse(h) {
+  if (!onScreen(h.x, h.y, 160)) return;
+  const x = SX(h.x), y = SY(h.y);
+  ctx.fillStyle = "rgba(0,0,0,.22)";
+  ctx.beginPath(); ctx.ellipse(x + 10, y + h.h / 2 + 8, h.w * 0.62, 13, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = "#f3e5c8"; rr(x - h.w / 2, y - h.h / 2, h.w, h.h, 5); ctx.fill();
+  ctx.fillStyle = "#e6d3ab"; rr(x - h.w / 2, y + h.h / 2 - 12, h.w, 12, 5); ctx.fill();
+  // atap
+  ctx.fillStyle = h.roof;
+  ctx.beginPath();
+  ctx.moveTo(x - h.w / 2 - 12, y - h.h / 2 + 4);
+  ctx.lineTo(x, y - h.h / 2 - 38);
+  ctx.lineTo(x + h.w / 2 + 12, y - h.h / 2 + 4);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "rgba(255,255,255,.18)";
+  ctx.beginPath();
+  ctx.moveTo(x, y - h.h / 2 - 38);
+  ctx.lineTo(x + h.w / 2 + 12, y - h.h / 2 + 4);
+  ctx.lineTo(x + 8, y - h.h / 2 + 4);
+  ctx.closePath(); ctx.fill();
+  // pintu + jendela menyala
+  ctx.fillStyle = "#7a5230"; rr(x - 10, y + 2, 20, h.h / 2 - 2, 8); ctx.fill();
+  ctx.fillStyle = "#ffd166";
+  rr(x - h.w / 2 + 10, y - 12, 16, 16, 3); ctx.fill();
+  rr(x + h.w / 2 - 26, y - 12, 16, 16, 3); ctx.fill();
+  ctx.strokeStyle = "#8a6844"; ctx.lineWidth = 2;
+  rr(x - h.w / 2 + 10, y - 12, 16, 16, 3); ctx.stroke();
+  rr(x + h.w / 2 - 26, y - 12, 16, 16, 3); ctx.stroke();
+}
+function drawTower(tw) {
+  if (!onScreen(tw.x, tw.y, 340)) return;
+  const x = SX(tw.x), y = SY(tw.y);
+  // cahaya + berkas berputar bila menyala
+  if (tw.lit) {
+    const glow = ctx.createRadialGradient(x, y - 148, 6, x, y - 148, 300);
+    glow.addColorStop(0, "rgba(255,209,102,.55)");
+    glow.addColorStop(0.4, "rgba(255,190,80,.18)");
+    glow.addColorStop(1, "rgba(255,190,80,0)");
+    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(x, y - 148, 300, 0, TAU); ctx.fill();
+    for (const off of [0, Math.PI]) {
+      const a = tw.beam + off;
+      const bx = x + Math.cos(a) * 430, by = y - 148 + Math.sin(a) * 150;
+      const bg = ctx.createLinearGradient(x, y - 148, bx, by);
+      bg.addColorStop(0, "rgba(255,230,160,.50)"); bg.addColorStop(1, "rgba(255,230,160,0)");
+      ctx.fillStyle = bg;
+      ctx.beginPath();
+      ctx.moveTo(x, y - 148);
+      ctx.lineTo(bx, by - 34); ctx.lineTo(bx, by + 34);
+      ctx.closePath(); ctx.fill();
+    }
+  }
+  ctx.fillStyle = "rgba(0,0,0,.25)";
+  ctx.beginPath(); ctx.ellipse(x + 14, y + 10, 62, 15, 0, 0, TAU); ctx.fill();
+  // badan menara meruncing + garis batu
+  const tg = ctx.createLinearGradient(x - 42, 0, x + 42, 0);
+  tg.addColorStop(0, "#8d99ae"); tg.addColorStop(0.45, "#edf2f4"); tg.addColorStop(1, "#77879c");
+  ctx.fillStyle = tg;
+  ctx.beginPath();
+  ctx.moveTo(x - 44, y + 8); ctx.lineTo(x - 26, y - 128);
+  ctx.lineTo(x + 26, y - 128); ctx.lineTo(x + 44, y + 8);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#c0392b";
+  for (const yy of [-96, -52]) {
+    const wTop = 26 + (128 + yy) / 136 * 18;
+    ctx.beginPath();
+    ctx.moveTo(x - wTop - 4, y + yy); ctx.lineTo(x + wTop + 4, y + yy);
+    ctx.lineTo(x + wTop + 7, y + yy + 20); ctx.lineTo(x - wTop - 7, y + yy + 20);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.strokeStyle = "rgba(60,75,95,.35)"; ctx.lineWidth = 2;
+  for (const yy of [-116, -76, -36, -8]) {
+    ctx.beginPath(); ctx.moveTo(x - 40, y + yy); ctx.lineTo(x + 40, y + yy); ctx.stroke();
+  }
+  // pintu + jendela
+  ctx.fillStyle = "#5d4037"; rr(x - 13, y - 34, 26, 42, 12); ctx.fill();
+  ctx.fillStyle = tw.lit ? "#ffe9a8" : "#33475e";
+  rr(x - 8, y - 84, 16, 20, 7); ctx.fill();
+  // ruang lentera + atap
+  ctx.fillStyle = "#46586e"; rr(x - 34, y - 136, 68, 10, 3); ctx.fill();
+  ctx.fillStyle = tw.lit ? "#fff0b3" : "#2c3e55";
+  rr(x - 22, y - 172, 44, 38, 5); ctx.fill();
+  ctx.strokeStyle = "#22303f"; ctx.lineWidth = 4; rr(x - 22, y - 172, 44, 38, 5); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x, y - 172); ctx.lineTo(x, y - 134); ctx.stroke();
+  if (tw.lit) {
+    ctx.fillStyle = "#ffb703";
+    ctx.beginPath(); ctx.arc(x, y - 153, 11 + Math.sin(G.t * 6) * 1.6, 0, TAU); ctx.fill();
+    ctx.fillStyle = "#fff8dc";
+    ctx.beginPath(); ctx.arc(x, y - 153, 5.5, 0, TAU); ctx.fill();
+  }
+  ctx.fillStyle = "#c0392b";
+  ctx.beginPath();
+  ctx.moveTo(x - 38, y - 172); ctx.lineTo(x, y - 212); ctx.lineTo(x + 38, y - 172);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#ffd166"; ctx.beginPath(); ctx.arc(x, y - 216, 6, 0, TAU); ctx.fill();
+  shadowText(tw.name + (tw.lit ? " ✦" : ""), x, y + 34, 18, tw.lit ? "#ffe9a8" : "#ffffff", "center", true);
+}
+function drawCrystal(cr) {
+  if (cr.taken || !onScreen(cr.x, cr.y, 160)) return;
+  const x = SX(cr.x), y = SY(cr.y) - 26 + Math.sin(G.t * 2.4 + cr.island) * 7;
+  const glow = ctx.createRadialGradient(x, y, 2, x, y, 78);
+  glow.addColorStop(0, "rgba(127,216,255,.75)"); glow.addColorStop(1, "rgba(127,216,255,0)");
+  ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(x, y, 78, 0, TAU); ctx.fill();
+  ctx.fillStyle = "rgba(0,0,0,.20)";
+  ctx.beginPath(); ctx.ellipse(x, SY(cr.y) + 8, 30, 8, 0, 0, TAU); ctx.fill();
+  const cg = ctx.createLinearGradient(x - 20, y - 38, x + 20, y + 38);
+  cg.addColorStop(0, "#d8f6ff"); cg.addColorStop(0.5, "#57c8f2"); cg.addColorStop(1, "#1d7fc4");
+  ctx.fillStyle = cg;
+  ctx.beginPath();
+  ctx.moveTo(x, y - 42); ctx.lineTo(x + 22, y - 6); ctx.lineTo(x + 10, y + 38);
+  ctx.lineTo(x - 10, y + 38); ctx.lineTo(x - 22, y - 6);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,.85)"; ctx.lineWidth = 2; ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x, y - 42); ctx.lineTo(x, y + 38); ctx.stroke();
+  for (let i = 0; i < 5; i++) {
+    const a = G.t * 1.8 + i * TAU / 5;
+    ctx.fillStyle = "rgba(255,255,255,.9)";
+    ctx.beginPath(); ctx.arc(x + Math.cos(a) * 40, y + Math.sin(a) * 30, 2.6, 0, TAU); ctx.fill();
+  }
+  shadowText("Kristal Cahaya", x, SY(cr.y) + 30, 16, "#cdeffb", "center", true);
+}
+function drawPerson(x, y, cloak, skin, hat, label, bob) {
+  const yy = y + (bob || 0);
+  ctx.fillStyle = "rgba(0,0,0,.25)";
+  ctx.beginPath(); ctx.ellipse(x + 4, y + 26, 20, 6, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = cloak;
+  ctx.beginPath();
+  ctx.moveTo(x - 15, y + 26); ctx.quadraticCurveTo(x - 17, yy - 8, x, yy - 14);
+  ctx.quadraticCurveTo(x + 17, yy - 8, x + 15, y + 26);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = skin;
+  ctx.beginPath(); ctx.arc(x, yy - 22, 12, 0, TAU); ctx.fill();
+  ctx.fillStyle = hat;
+  ctx.beginPath(); ctx.ellipse(x, yy - 30, 19, 6, 0, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.arc(x, yy - 32, 11, Math.PI, 0); ctx.fill();
+  ctx.fillStyle = "#263238";
+  ctx.beginPath(); ctx.arc(x - 4, yy - 22, 1.8, 0, TAU); ctx.arc(x + 4, yy - 22, 1.8, 0, TAU); ctx.fill();
+  if (label) shadowText(label, x, y - 52, 15, "#ffffff", "center", true);
+}
+function drawBoat() {
+  const x = SX(BOAT.x), y = SY(BOAT.y);
+  for (const w of BOAT.wake) {
+    ctx.strokeStyle = "rgba(255,255,255," + (0.4 * (1 - w.t / 1.6)) + ")";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.ellipse(SX(w.x), SY(w.y), 16 + w.t * 34, 6 + w.t * 12, 0, 0, TAU); ctx.stroke();
+  }
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(P.mode === "boat" ? BOAT.angle : -0.4);
+  ctx.fillStyle = "rgba(0,0,0,.25)";
+  ctx.beginPath(); ctx.ellipse(4, 12, 52, 13, 0, 0, TAU); ctx.fill();
+  // lambung
+  const hg = ctx.createLinearGradient(0, -22, 0, 22);
+  hg.addColorStop(0, "#a9743f"); hg.addColorStop(1, "#7a4e28");
+  ctx.fillStyle = hg;
+  ctx.beginPath();
+  ctx.moveTo(-52, -14); ctx.quadraticCurveTo(0, 30, 58, 0);
+  ctx.quadraticCurveTo(0, -30, -52, -14);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = "#5d3a1a"; ctx.lineWidth = 3; ctx.stroke();
+  ctx.fillStyle = "#c98f52";
+  ctx.beginPath(); ctx.ellipse(-4, 0, 40, 13, 0, 0, TAU); ctx.fill();
+  // tiang + layar
+  ctx.strokeStyle = "#5d3a1a"; ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.moveTo(2, 0); ctx.lineTo(2, -86); ctx.stroke();
+  const sail = ctx.createLinearGradient(2, -86, 52, -8);
+  sail.addColorStop(0, "#fff7e0"); sail.addColorStop(1, "#f2d492");
+  ctx.fillStyle = sail;
+  ctx.beginPath();
+  ctx.moveTo(6, -84);
+  ctx.quadraticCurveTo(58, -52 + Math.sin(G.t * 2.2) * 4, 10, -10);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = "rgba(160,120,60,.6)"; ctx.lineWidth = 2; ctx.stroke();
+  ctx.fillStyle = "#e4572e";
+  ctx.beginPath(); ctx.moveTo(2, -86); ctx.lineTo(30, -78); ctx.lineTo(2, -70); ctx.closePath(); ctx.fill();
+  // lentera buritan
+  const glow = ctx.createRadialGradient(-46, -26, 2, -46, -26, 40);
+  glow.addColorStop(0, "rgba(255,209,102,.85)"); glow.addColorStop(1, "rgba(255,209,102,0)");
+  ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(-46, -26, 40, 0, TAU); ctx.fill();
+  ctx.fillStyle = "#ffd166"; ctx.beginPath(); ctx.arc(-46, -26, 6, 0, TAU); ctx.fill();
+  ctx.restore();
+}
+function drawPlayer() {
+  const x = SX(P.x), y = SY(P.y);
+  if (P.mode === "boat") {
+    drawPerson(x, y - 6, "#1d7874", "#f2c49b", "#e9c46a", null, Math.sin(G.t * 2.4) * 2);
+    return;
+  }
+  const moving = keys["w"] || keys["a"] || keys["s"] || keys["d"] ||
+                 keys["arrowup"] || keys["arrowdown"] || keys["arrowleft"] || keys["arrowright"];
+  const bob = moving && G.mode === "play" ? Math.abs(Math.sin(P.walk)) * -4 : Math.sin(G.t * 2) * 1.4;
+  // cahaya lentera pemain
+  const glow = ctx.createRadialGradient(x + P.face * 24, y - 6, 2, x + P.face * 24, y - 6, 120);
+  glow.addColorStop(0, "rgba(255,209,102,.42)"); glow.addColorStop(1, "rgba(255,209,102,0)");
+  ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(x + P.face * 24, y - 6, 120, 0, TAU); ctx.fill();
+  if (P.hurtT > 0 && Math.floor(G.t * 14) % 2 === 0) ctx.globalAlpha = 0.45;
+  drawPerson(x, y, "#1d7874", "#f2c49b", "#e9c46a", null, bob);
+  // kaki melangkah
+  if (moving && G.mode === "play") {
+    ctx.fillStyle = "#5d4037";
+    const st = Math.sin(P.walk) * 9;
+    ctx.beginPath(); ctx.ellipse(x - 7 + st, y + 29, 6, 4, 0, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(x + 7 - st, y + 29, 6, 4, 0, 0, TAU); ctx.fill();
+  }
+  // lengan + lentera, ayunan saat menyerang
+  const swingA = P.swingT > 0 ? Math.sin((0.32 - P.swingT) / 0.32 * Math.PI) : 0;
+  const hx = x + P.face * (20 + swingA * 30), hy = y - 2 - swingA * 26;
+  ctx.strokeStyle = "#17635f"; ctx.lineWidth = 8; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(x + P.face * 10, y + bob); ctx.lineTo(hx, hy); ctx.stroke();
+  if (P.swingT > 0) {
+    ctx.strokeStyle = "rgba(255,224,150,.75)"; ctx.lineWidth = 9;
+    ctx.beginPath();
+    ctx.arc(x, y - 4, 62, P.face > 0 ? -1.15 : Math.PI - 0.55, P.face > 0 ? 0.55 : Math.PI + 1.15, P.face < 0);
+    ctx.stroke();
+  }
+  ctx.fillStyle = "#8a6844"; rr(hx - 8, hy - 4, 16, 20, 4); ctx.fill();
+  ctx.fillStyle = "#ffe9a8"; rr(hx - 5, hy, 10, 12, 3); ctx.fill();
+  ctx.globalAlpha = 1;
+}
+function drawEnemy(e) {
+  if (e.dead || !onScreen(e.x, e.y, 120)) return;
+  const x = SX(e.x), y = SY(e.y) + Math.sin(G.t * 3 + e.ph) * 5;
+  ctx.fillStyle = "rgba(20,8,40,.35)";
+  ctx.beginPath(); ctx.ellipse(x, SY(e.y) + 26, 30, 9, 0, 0, TAU); ctx.fill();
+  const g = ctx.createRadialGradient(x - 8, y - 26, 6, x, y, 46);
+  g.addColorStop(0, e.hitT > 0 ? "#c9a7eb" : "#4a3566");
+  g.addColorStop(1, "#1d1230");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(x - 30, y + 26);
+  for (let i = 0; i <= 6; i++) {
+    const px = x - 30 + i * 10;
+    ctx.lineTo(px, y + 26 - (i % 2 ? 12 + Math.sin(G.t * 7 + e.ph + i) * 4 : 0));
+  }
+  ctx.quadraticCurveTo(x + 38, y - 34, x, y - 46);
+  ctx.quadraticCurveTo(x - 38, y - 34, x - 30, y + 26);
+  ctx.fill();
+  // tanduk + mata menyala
+  ctx.strokeStyle = "#241640"; ctx.lineWidth = 6; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(x - 18, y - 38); ctx.quadraticCurveTo(x - 34, y - 58, x - 24, y - 68); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x + 18, y - 38); ctx.quadraticCurveTo(x + 34, y - 58, x + 24, y - 68); ctx.stroke();
+  ctx.fillStyle = "#ff5964";
+  ctx.beginPath(); ctx.arc(x - 11, y - 18, 4.6, 0, TAU); ctx.arc(x + 11, y - 18, 4.6, 0, TAU); ctx.fill();
+  ctx.fillStyle = "#ffd166";
+  ctx.beginPath(); ctx.arc(x - 11, y - 18, 1.8, 0, TAU); ctx.arc(x + 11, y - 18, 1.8, 0, TAU); ctx.fill();
+  // bar HP musuh
+  if (e.hp < 3) {
+    ctx.fillStyle = "rgba(0,0,0,.5)"; rr(x - 24, y - 84, 48, 7, 3); ctx.fill();
+    ctx.fillStyle = "#ff5964"; rr(x - 23, y - 83, 46 * e.hp / 3, 5, 2); ctx.fill();
+  }
+}
+function drawRoute() {
+  if (G.mode === "title") return;
+  const o = objective();
+  const x1 = SX(P.x), y1 = SY(P.y), x2 = SX(o.x), y2 = SY(o.y);
+  ctx.strokeStyle = "rgba(255,209,102,.85)";
+  ctx.lineWidth = 4; ctx.setLineDash([14, 12]);
+  ctx.lineDashOffset = -G.t * 46;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  const mx = (x1 + x2) / 2, my = (y1 + y2) / 2 - Math.min(190, dist(x1, y1, x2, y2) * 0.16);
+  ctx.quadraticCurveTo(mx, my, x2, y2);
+  ctx.stroke(); ctx.setLineDash([]);
+  // penanda tujuan berdenyut
+  const pr = 20 + Math.sin(G.t * 4) * 5;
+  ctx.strokeStyle = "#ffd166"; ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.arc(x2, y2, pr, 0, TAU); ctx.stroke();
+  ctx.fillStyle = "#ffd166";
+  ctx.beginPath();
+  ctx.moveTo(x2, y2 - 46 - Math.sin(G.t * 4) * 5);
+  ctx.lineTo(x2 - 11, y2 - 66 - Math.sin(G.t * 4) * 5);
+  ctx.lineTo(x2 + 11, y2 - 66 - Math.sin(G.t * 4) * 5);
+  ctx.closePath(); ctx.fill();
+  // panah arah di tepi layar bila tujuan jauh
+  if (x2 < 30 || x2 > VW - 30 || y2 < 90 || y2 > VH - 30) {
+    const a = Math.atan2(y2 - VH / 2, x2 - VW / 2);
+    const ax = clamp(x2, 56, VW - 56), ay = clamp(y2, 116, VH - 56);
+    ctx.save(); ctx.translate(ax, ay); ctx.rotate(a);
+    ctx.fillStyle = "#ffd166";
+    ctx.beginPath(); ctx.moveTo(24, 0); ctx.lineTo(-14, -15); ctx.lineTo(-6, 0); ctx.lineTo(-14, 15);
+    ctx.closePath(); ctx.fill(); ctx.restore();
+    const dm = Math.round(dist(P.x, P.y, o.x, o.y) / 10);
+    shadowText(dm + " m", ax, ay + 34, 17, "#ffe9a8", "center", true);
+  }
+}
+function drawWorld() {
+  camera();
+  drawWater();
+  for (const isl of ISLANDS) drawIsland(isl);
+  for (const isl of ISLANDS) drawDock(isl);
+  // bunga + batu
+  for (const f of FLOWERS) {
+    if (!onScreen(f.x, f.y, 30)) continue;
+    ctx.fillStyle = f.c;
+    ctx.beginPath(); ctx.arc(SX(f.x), SY(f.y), 3.4, 0, TAU); ctx.fill();
+  }
+  for (const r of ROCKS) {
+    if (!onScreen(r.x, r.y, 70)) continue;
+    const x = SX(r.x), y = SY(r.y);
+    ctx.fillStyle = "#8d99ae";
+    ctx.beginPath();
+    ctx.moveTo(x - 20 * r.s, y + 8 * r.s); ctx.lineTo(x - 8 * r.s, y - 16 * r.s);
+    ctx.lineTo(x + 12 * r.s, y - 20 * r.s); ctx.lineTo(x + 22 * r.s, y + 8 * r.s);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,.28)";
+    ctx.beginPath();
+    ctx.moveTo(x - 8 * r.s, y - 16 * r.s); ctx.lineTo(x + 12 * r.s, y - 20 * r.s);
+    ctx.lineTo(x + 6 * r.s, y - 4 * r.s); ctx.lineTo(x - 10 * r.s, y - 2 * r.s);
+    ctx.closePath(); ctx.fill();
+  }
+  for (const f of FRUITS) {
+    if (f.taken || !onScreen(f.x, f.y, 50)) continue;
+    const x = SX(f.x), y = SY(f.y) - 10 + Math.sin(G.t * 3 + f.x) * 3;
+    ctx.fillStyle = "#ff8fab";
+    ctx.beginPath(); ctx.arc(x, y, 10, 0, TAU); ctx.fill();
+    ctx.fillStyle = "#ffd166"; ctx.beginPath(); ctx.arc(x - 3, y - 3, 3.4, 0, TAU); ctx.fill();
+    ctx.strokeStyle = "#2f7a3d"; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(x, y - 9); ctx.quadraticCurveTo(x + 7, y - 17, x + 13, y - 15); ctx.stroke();
+  }
+  // tugu desa
+  if (onScreen(SHRINE.x, SHRINE.y, 140)) {
+    const x = SX(SHRINE.x), y = SY(SHRINE.y);
+    ctx.fillStyle = "#9db2c8"; rr(x - 26, y - 6, 52, 18, 4); ctx.fill();
+    ctx.fillStyle = "#c7d5e4"; rr(x - 10, y - 62, 20, 58, 6); ctx.fill();
+    const glow = ctx.createRadialGradient(x, y - 76, 2, x, y - 76, 66);
+    glow.addColorStop(0, "rgba(123,224,163,.8)"); glow.addColorStop(1, "rgba(123,224,163,0)");
+    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(x, y - 76, 66, 0, TAU); ctx.fill();
+    ctx.fillStyle = "#7be0a3";
+    ctx.beginPath(); ctx.moveTo(x, y - 98); ctx.lineTo(x + 14, y - 74); ctx.lineTo(x, y - 56); ctx.lineTo(x - 14, y - 74);
+    ctx.closePath(); ctx.fill();
+    shadowText("Tugu Desa (E: pulih)", x, y + 30, 15, "#d8ffe9", "center", true);
+  }
+  for (const h of HOUSES) drawHouse(h);
+  for (const cr of CRYSTALS) drawCrystal(cr);
+  // urutan gambar: pohon, menara, npc, musuh, perahu, pemain
+  const trees = TREES.filter(t => onScreen(t.x, t.y, 110)).sort((a, b) => a.y - b.y);
+  for (const t of trees) if (t.y < P.y + 30) drawTree(t);
+  for (const tw of TOWERS) drawTower(tw);
+  if (onScreen(ELDER.x, ELDER.y, 120))
+    drawPerson(SX(ELDER.x), SY(ELDER.y), "#7b4b94", "#e8b48c", "#f4f1de", ELDER.name, Math.sin(G.t * 1.6) * 1.6);
+  for (const npc of NPCS)
+    if (onScreen(npc.x, npc.y, 120))
+      drawPerson(SX(npc.x), SY(npc.y), npc.c, "#f2c49b", "#8a6844", npc.name, Math.sin(G.t * 1.8 + npc.x) * 1.6);
+  for (const e of ENEMIES) drawEnemy(e);
+  drawBoat();
+  for (const t of trees) if (t.y >= P.y + 30) drawTree(t);
+  drawPlayer(); // pemain selalu di depan pohon supaya tidak hilang dari pandangan
+  drawRoute();
+  // partikel
+  for (const p of PARTICLES) {
+    ctx.globalAlpha = Math.max(0, 1 - p.t / p.life);
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(SX(p.x), SY(p.y), p.size, 0, TAU); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  // kunang-kunang
+  const night = clamp(Math.abs(G.dayT - 0.5) * 2 - 0.35, 0, 1);
+  if (night > 0.05) {
+    for (let i = 0; i < 34; i++) {
+      const fx = camX + ((i * 331 + Math.sin(G.t * 0.7 + i) * 60 + VW) % VW);
+      const fy = camY + ((i * 197 + Math.cos(G.t * 0.9 + i * 2) * 44 + VH) % VH);
+      if (!landAt(fx, fy, 0)) continue;
+      ctx.fillStyle = "rgba(255,240,170," + (night * (0.35 + 0.4 * Math.sin(G.t * 3 + i * 2.4))) + ")";
+      ctx.beginPath(); ctx.arc(SX(fx), SY(fy), 2.6, 0, TAU); ctx.fill();
+    }
+  }
+  // rona siang / senja / malam
+  const tint = Math.abs(G.dayT - 0.5) * 2;
+  if (tint > 0.45) {
+    ctx.fillStyle = "rgba(16,24,72," + ((tint - 0.45) * 0.5) + ")";
+    ctx.fillRect(0, 0, VW, VH);
+  }
+  if (tint > 0.3 && tint < 0.85) {
+    ctx.fillStyle = "rgba(255,140,60,.10)";
+    ctx.fillRect(0, 0, VW, VH);
+  }
+  if (G.flash > 0) {
+    ctx.fillStyle = "rgba(255,240,190," + (G.flash * 0.5) + ")";
+    ctx.fillRect(0, 0, VW, VH);
+  }
+}
+/* ---------- HUD ---------- */
+function bar(x, y, w, h, frac, color, label) {
+  ctx.fillStyle = "rgba(6,24,42,.72)"; rr(x - 3, y - 3, w + 6, h + 6, 8); ctx.fill();
+  ctx.fillStyle = "rgba(255,255,255,.16)"; rr(x, y, w, h, 5); ctx.fill();
+  ctx.fillStyle = color; rr(x, y, Math.max(0, w * clamp(frac, 0, 1)), h, 5); ctx.fill();
+  if (label) shadowText(label, x + 8, y + h / 2 + 1, 14, "#ffffff", "left", true);
+}
+function drawMinimap(x, y, w, h, big) {
+  ctx.fillStyle = "rgba(8,34,58,.88)"; rr(x - 6, y - 6, w + 12, h + 12, 14); ctx.fill();
+  ctx.strokeStyle = "rgba(255,209,102,.65)"; ctx.lineWidth = 2; rr(x - 6, y - 6, w + 12, h + 12, 14); ctx.stroke();
+  const mx = (wx) => x + wx / WORLD_W * w, my = (wy) => y + wy / WORLD_H * h;
+  // rute di peta
+  const o = objective();
+  ctx.strokeStyle = "rgba(255,209,102,.9)"; ctx.lineWidth = big ? 4 : 2.5;
+  ctx.setLineDash([8, 7]); ctx.lineDashOffset = -G.t * 30;
+  ctx.beginPath(); ctx.moveTo(mx(P.x), my(P.y));
+  ctx.quadraticCurveTo(mx((P.x + o.x) / 2), my((P.y + o.y) / 2 - 260), mx(o.x), my(o.y));
+  ctx.stroke(); ctx.setLineDash([]);
+  for (const isl of ISLANDS) {
+    ctx.fillStyle = "#e9d28f";
+    ctx.beginPath(); ctx.ellipse(mx(isl.x), my(isl.y), isl.rx / WORLD_W * w, isl.ry / WORLD_H * h, 0, 0, TAU); ctx.fill();
+    ctx.fillStyle = "hsl(" + isl.hue + ",44%,44%)";
+    ctx.beginPath(); ctx.ellipse(mx(isl.x), my(isl.y), isl.rx / WORLD_W * w * 0.86, isl.ry / WORLD_H * h * 0.84, 0, 0, TAU); ctx.fill();
+    if (big) shadowText(isl.name, mx(isl.x), my(isl.y) - isl.ry / WORLD_H * h - 12, 19, "#ffffff", "center", true);
+  }
+  for (const tw of TOWERS) {
+    ctx.fillStyle = tw.lit ? "#ffd166" : "#5b6b7f";
+    ctx.beginPath(); ctx.arc(mx(tw.x), my(tw.y), big ? 9 : 5.5, 0, TAU); ctx.fill();
+    if (tw.lit) {
+      ctx.strokeStyle = "rgba(255,209,102,.7)"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(mx(tw.x), my(tw.y), (big ? 16 : 10) + Math.sin(G.t * 4) * 2.5, 0, TAU); ctx.stroke();
+    }
+  }
+  for (const cr of CRYSTALS) {
+    if (cr.taken) continue;
+    ctx.fillStyle = "#7fd8ff";
+    const cx = mx(cr.x), cy = my(cr.y), s = big ? 8 : 5;
+    ctx.beginPath(); ctx.moveTo(cx, cy - s); ctx.lineTo(cx + s * 0.7, cy); ctx.lineTo(cx, cy + s); ctx.lineTo(cx - s * 0.7, cy);
+    ctx.closePath(); ctx.fill();
+  }
+  // tujuan + pemain
+  ctx.strokeStyle = "#ffd166"; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(mx(o.x), my(o.y), (big ? 17 : 11) + Math.sin(G.t * 4) * 3, 0, TAU); ctx.stroke();
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath(); ctx.arc(mx(P.x), my(P.y), big ? 9 : 6, 0, TAU); ctx.fill();
+  ctx.fillStyle = "#1d7874";
+  ctx.beginPath(); ctx.arc(mx(P.x), my(P.y), big ? 5.5 : 3.6, 0, TAU); ctx.fill();
+  shadowText(big ? "PETA KEPULAUAN LENTERA" : "PETA · Tab", x + w / 2, y - 22, big ? 24 : 15, "#ffe9a8", "center", true);
+}
+function drawHUD() {
+  if (G.mode === "title" || G.mode === "map" || G.mode === "help") return;
+  // panel kiri atas: HP, stamina, kristal, menara
+  ctx.fillStyle = "rgba(6,24,42,.66)"; rr(16, 14, 332, 118, 14); ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,.20)"; ctx.lineWidth = 1.5; rr(16, 14, 332, 118, 14); ctx.stroke();
+  shadowText("✦ Penjaga Lentera", 32, 36, 19, "#ffe9a8", "left", true);
+  bar(32, 52, 220, 17, P.hp / P.maxHp, P.hp > 30 ? "#ef6f6f" : "#ff3348", "HP " + Math.ceil(P.hp));
+  bar(32, 78, 220, 13, P.stam / 100, "#7be0a3", null);
+  shadowText("Stamina", 260, 85, 13, "#d8ffe9", "left", false);
+  shadowText("◆ Kristal × " + G.crystalsHeld, 32, 112, 17, "#aee7ff", "left", true);
+  shadowText("Menara " + G.lit + "/5", 152, 112, 17, "#ffd166", "left", true);
+  shadowText("Skor " + G.score, 332, 112, 16, "#ffffff", "right", true);
+  // quest tracker tengah atas
+  const o = objective();
+  const label = "Tugas: " + o.label;
+  ctx.font = "700 19px 'Segoe UI', system-ui, sans-serif";
+  const tw = ctx.measureText(label).width + 44;
+  ctx.fillStyle = "rgba(6,24,42,.72)"; rr(VW / 2 - tw / 2, 14, tw, 44, 22); ctx.fill();
+  ctx.strokeStyle = "rgba(255,209,102,.75)"; ctx.lineWidth = 2; rr(VW / 2 - tw / 2, 14, tw, 44, 22); ctx.stroke();
+  shadowText(label, VW / 2, 37, 19, "#fff3c4", "center", true);
+  // jam + mode
+  const jam = Math.floor(G.dayT * 24), menit = Math.floor((G.dayT * 24 - jam) * 60);
+  const clock = String(jam).padStart(2, "0") + ":" + String(menit).padStart(2, "0");
+  shadowText((P.mode === "boat" ? "⛵ Berlayar" : "🚶 Jalan kaki") + " · " + clock,
+             32, VH - 58, 17, "#ffffff", "left", true);
+  shadowText("WASD gerak · Shift lari · E interaksi · F perahu · Klik/Spasi ayun · Tab peta · H bantuan",
+             32, VH - 28, 15, "rgba(255,255,255,.88)", "left", false);
+  const mm = Math.floor(G.elapsed / 60), ss = Math.floor(G.elapsed % 60);
+  shadowText("Waktu " + mm + ":" + String(ss).padStart(2, "0"), VW - 32, VH - 28, 16, "#ffffff", "right", true);
+  drawMinimap(VW - 286, 46, 254, 184, false);
+  // pesan + dialog
+  if (G.dialogT > 0 && G.dialog) {
+    ctx.fillStyle = "rgba(10,30,52,.92)"; rr(190, VH - 158, VW - 380, 78, 16); ctx.fill();
+    ctx.strokeStyle = "#ffd166"; ctx.lineWidth = 2; rr(190, VH - 158, VW - 380, 78, 16); ctx.stroke();
+    wrapText(G.dialog, VW / 2, VH - 132, VW - 440, 19, "#ffffff");
+  } else if (G.msgT > 0 && G.msg) {
+    ctx.font = "700 20px 'Segoe UI', system-ui, sans-serif";
+    const w = ctx.measureText(G.msg).width + 48;
+    ctx.fillStyle = "rgba(6,24,42,.80)"; rr(VW / 2 - w / 2, VH - 126, w, 46, 23); ctx.fill();
+    ctx.strokeStyle = "rgba(127,216,255,.7)"; ctx.lineWidth = 2; rr(VW / 2 - w / 2, VH - 126, w, 46, 23); ctx.stroke();
+    shadowText(G.msg, VW / 2, VH - 102, 20, "#ffffff", "center", true);
+  }
+  // petunjuk interaksi kontekstual
+  if (G.mode === "play") {
+    let hint = "";
+    if (P.mode === "foot" && dist(P.x, P.y, BOAT.x, BOAT.y) < 130) hint = "F — Naik perahu";
+    else if (P.mode === "boat" && ISLANDS.some(i => dist(P.x, P.y, i.dock.water.x, i.dock.water.y) < 190)) hint = "F — Turun di dermaga";
+    else if (P.mode === "foot" && dist(P.x, P.y, ELDER.x, ELDER.y) < 95) hint = "E — Bicara dengan Nenek Sari";
+    else if (P.mode === "foot" && TOWERS.some(t => !t.lit && dist(P.x, P.y, t.x, t.y) < 110)) hint = "E — Hidupkan menara (1 kristal)";
+    if (hint) {
+      ctx.font = "700 19px 'Segoe UI', system-ui, sans-serif";
+      const w = ctx.measureText(hint).width + 42;
+      ctx.fillStyle = "rgba(255,209,102,.94)"; rr(VW / 2 - w / 2, VH - 196, w, 42, 21); ctx.fill();
+      text(hint, VW / 2, VH - 174, 19, "#3a2a08", "center", true);
+    }
+  }
+}
+function wrapText(str, cx, y, maxW, size, color) {
+  ctx.font = size + "px 'Segoe UI', system-ui, sans-serif";
+  const words = str.split(" ");
+  const lines = []; let line = "";
+  for (const w of words) {
+    const test = line ? line + " " + w : w;
+    if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = w; }
+    else line = test;
+  }
+  if (line) lines.push(line);
+  lines.forEach((l, i) => shadowText(l, cx, y + i * (size + 6), size, color, "center", false));
+}
+
+/* ---------- layar overlay ---------- */
+function panel(w, h) {
+  ctx.fillStyle = "rgba(5,20,38,.62)"; ctx.fillRect(0, 0, VW, VH);
+  const x = VW / 2 - w / 2, y = VH / 2 - h / 2;
+  const g = ctx.createLinearGradient(0, y, 0, y + h);
+  g.addColorStop(0, "rgba(16,52,84,.97)"); g.addColorStop(1, "rgba(8,32,56,.97)");
+  ctx.fillStyle = g; rr(x, y, w, h, 24); ctx.fill();
+  ctx.strokeStyle = "#ffd166"; ctx.lineWidth = 3; rr(x, y, w, h, 24); ctx.stroke();
+  return { x, y };
+}
+function drawTitle() {
+  // judul besar di atas dunia yang hidup
+  const g = ctx.createLinearGradient(0, 0, 0, VH);
+  g.addColorStop(0, "rgba(5,20,38,.30)"); g.addColorStop(0.55, "rgba(5,20,38,.08)"); g.addColorStop(1, "rgba(5,20,38,.72)");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, VW, VH);
+  const p = panel(760, 300);
+  shadowText("✦ KEPULAUAN LENTERA ✦", VW / 2, 128, 64, "#ffe9a8", "center", true);
+  shadowText("Penjaga Cahaya Terakhir — hidupkan 5 menara, satukan kembali kepulauan",
+             VW / 2, 182, 23, "#ffffff", "center", false);
+  const lines = [
+    ["🗺  Dunia terbuka 6 pulau — jalan kaki + berlayar antar pulau", "#ffffff"],
+    ["◆  Ambil Kristal Cahaya, hidupkan menara dengan tombol E", "#aee7ff"],
+    ["👁  Penjaga bayangan mengintai — ayunkan lentera (klik / Spasi)", "#e6ccff"],
+    ["⚓  F naik/turun perahu di dermaga · Tab peta & rute emas", "#ffe9a8"],
+    ["WASD / panah gerak · Shift lari · H bantuan · N suara", "#cfe8ff"]
+  ];
+  lines.forEach((l, i) => shadowText(l[0], VW / 2, p.y + 52 + i * 40, 21, l[1], "center", false));
+  const pulse = 1 + Math.sin(G.t * 3.4) * 0.03;
+  ctx.save(); ctx.translate(VW / 2, p.y + 262); ctx.scale(pulse, pulse);
+  ctx.fillStyle = "#ffd166"; rr(-190, -26, 380, 52, 26); ctx.fill();
+  text("▶  KLIK / ENTER — MULAI", 0, 1, 24, "#3a2a08", "center", true);
+  ctx.restore();
+}
+function drawHelp() {
+  const p = panel(780, 470);
+  shadowText("CARA BERMAIN", VW / 2, p.y + 48, 36, "#ffe9a8", "center", true);
+  const rows = [
+    ["WASD / Panah", "Bergerak jalan kaki / mengemudi perahu"],
+    ["Shift", "Lari (menguras stamina)"],
+    ["E", "Bicara, hidupkan menara, pulih di tugu desa"],
+    ["F", "Naik / turun perahu di dermaga ⚓"],
+    ["Klik / Spasi", "Ayunkan lentera melawan penjaga bayangan"],
+    ["Tab / M", "Peta besar + rute emas ke tujuan"],
+    ["P / Esc", "Jeda"], ["H", "Bantuan ini"], ["N", "Suara nyala / mati"],
+    ["R", "Kembali ke titik aman terakhir"]
+  ];
+  rows.forEach((r, i) => {
+    shadowText(r[0], p.x + 250, p.y + 102 + i * 36, 20, "#ffd166", "right", true);
+    shadowText(r[1], p.x + 275, p.y + 102 + i * 36, 20, "#ffffff", "left", false);
+  });
+  shadowText("Tujuan: bicara dengan Nenek Sari → 5 kristal → 5 menara → pulang.",
+             VW / 2, p.y + 438, 19, "#aee7ff", "center", true);
+}
+function drawMap() {
+  ctx.fillStyle = "rgba(5,20,38,.78)"; ctx.fillRect(0, 0, VW, VH);
+  drawMinimap(150, 92, VW - 300, VH - 190, true);
+  shadowText("Garis emas = rute ke tujuan · ◆ kristal · ● menara (emas = menyala) · Tab untuk kembali",
+             VW / 2, VH - 42, 19, "#ffffff", "center", false);
+}
+function drawEnd(win) {
+  const p = panel(720, 380);
+  shadowText(win ? "🌅 KEPULAUAN TERANG KEMBALI!" : "🌑 LENTERAMU PADAM…",
+             VW / 2, p.y + 66, 40, win ? "#ffe9a8" : "#ffb3c1", "center", true);
+  const mm = Math.floor(G.elapsed / 60), ss = Math.floor(G.elapsed % 60);
+  const lines = win ? [
+    "Kelima menara menyala. Kapal-kapal menemukan jalan pulang,",
+    "dan Desa Lentera berpesta di bawah cahaya bintang.",
+    "",
+    "Menara menyala: " + G.lit + "/5 · Bayangan dibuyarkan: " + G.kills,
+    "Waktu: " + mm + " menit " + ss + " detik · Skor akhir: " + G.score
+  ] : [
+    "Bayangan menelan cahayamu di " + (landAt(P.x, P.y, 0) || ISLANDS[0]).name + ".",
+    "Namun lentera sejati selalu bisa dinyalakan lagi.",
+    "",
+    "Menara menyala: " + G.lit + "/5 · Bayangan dibuyarkan: " + G.kills,
+    "Skor: " + G.score
+  ];
+  lines.forEach((l, i) => shadowText(l, VW / 2, p.y + 132 + i * 38, 22, "#ffffff", "center", false));
+  ctx.fillStyle = "#ffd166"; rr(VW / 2 - 180, p.y + 316, 360, 50, 25); ctx.fill();
+  text("R — MAIN LAGI", VW / 2, p.y + 342, 23, "#3a2a08", "center", true);
+}
+
+/* ---------- keadaan screenshot (render asli, untuk shots/) ---------- */
+function applyShot(name) {
+  if (!name) return;
+  G.mode = "play"; G.stage = 1; G.dayT = 0.42;
+  if (name === "cover") {
+    // di Pulau Fajar dekat menara yang baru menyala, desa & laut terlihat
+    TOWERS[0].lit = true; G.lit = 1; G.stage = 2; G.crystalsHeld = 1; G.score = 350;
+    CRYSTALS[0].taken = true;
+    P.x = TOWERS[0].x - 335; P.y = TOWERS[0].y + 60; P.face = 1;
+    BOAT.x = ISLANDS[1].dock.water.x; BOAT.y = ISLANDS[1].dock.water.y;
+    for (const e of ENEMIES) if (e.island === 1) { e.x = e.hx = 1340; e.y = e.hy = 500; }
+    say("Menara Fajar menyala! (1/5)", 99);
+  } else if (name === "quest") {
+    G.dayT = 0.58; G.stage = 2; G.lit = 1; G.score = 350;
+    TOWERS[0].lit = true; CRYSTALS[0].taken = true;
+    P.x = CRYSTALS[1].x - 180; P.y = CRYSTALS[1].y + 55; P.face = 1; P.hp = 82;
+    BOAT.x = ISLANDS[2].dock.water.x; BOAT.y = ISLANDS[2].dock.water.y;
+    say("Kristal Cahaya berkilau di Pulau Karang… waspadai bayangan!", 99);
+  } else if (name === "map") {
+    TOWERS[0].lit = true; TOWERS[1].lit = true; G.lit = 2; G.stage = 3;
+    CRYSTALS[0].taken = true; CRYSTALS[1].taken = true; G.crystalsHeld = 1; G.score = 725;
+    P.x = ISLANDS[5].dock.land.x; P.y = ISLANDS[5].dock.land.y;
+    BOAT.x = ISLANDS[5].dock.water.x; BOAT.y = ISLANDS[5].dock.water.y;
+    G.mode = "map";
+  } else if (name === "win") {
+    for (const t of TOWERS) t.lit = true;
+    for (const c of CRYSTALS) c.taken = true;
+    G.lit = 5; G.stage = 6; G.score = 1480; G.kills = 7; G.elapsed = 486; G.dayT = 0.36;
+    P.x = TOWERS[3].x - 250; P.y = TOWERS[3].y + 120; P.face = 1;
+    BOAT.x = ISLANDS[4].dock.water.x; BOAT.y = ISLANDS[4].dock.water.y;
+    for (const e of ENEMIES) if (e.island === 4) { e.x = e.hx = 2960; e.y = e.hy = 1620; }
+    say("Kelima menara menyala! Kembali ke Nenek Sari.", 99);
+  }
+}
+applyShot(new URLSearchParams(location.search).get("shot"));
+
+/* ---------- loop utama ---------- */
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  update(dt);
+  drawWorld();
+  drawHUD();
+  if (G.mode === "title") drawTitle();
+  else if (G.mode === "help") drawHelp();
+  else if (G.mode === "map") drawMap();
+  else if (G.mode === "pause") {
+    const p = panel(520, 240);
+    shadowText("⏸ JEDA", VW / 2, p.y + 70, 42, "#ffe9a8", "center", true);
+    shadowText("P / Esc untuk lanjut · H bantuan · Tab peta", VW / 2, p.y + 140, 20, "#ffffff", "center", false);
+    shadowText("Menara " + G.lit + "/5 · Skor " + G.score, VW / 2, p.y + 186, 20, "#aee7ff", "center", true);
+  }
+  else if (G.mode === "win") drawEnd(true);
+  else if (G.mode === "lose") drawEnd(false);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+</script>
+</body>
+</html>
